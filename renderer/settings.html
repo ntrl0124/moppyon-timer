@@ -74,6 +74,25 @@
           </span>
           設定
         </button>
+        <button
+          id="tab-diagnostics"
+          class="tab-button"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-diagnostics"
+          data-tab-button="diagnostics"
+          tabindex="-1"
+        >
+          <span class="button-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 4v5c0 4.2-2.5 8.1-7 9c-4.5-.9-7-4.8-7-9V7z" />
+              <path d="M12 8v5" />
+              <path d="M12 16h.01" />
+            </svg>
+          </span>
+          診断
+        </button>
       </nav>
 
       <section
@@ -222,6 +241,79 @@
               <input id="launchAtLogin" name="launchAtLogin" type="checkbox" />
             </label>
           </form>
+        </section>
+      </section>
+
+      <section
+        id="panel-diagnostics"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-diagnostics"
+        data-tab-panel="diagnostics"
+        hidden
+      >
+        <section class="settings-card diagnostics-card">
+          <div class="section-header diagnostics-header">
+            <div class="section-title-group diagnostics-title-group">
+              <h2>
+                <span class="button-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3l7 4v5c0 4.2-2.5 8.1-7 9c-4.5-.9-7-4.8-7-9V7z" />
+                    <path d="M12 8v5" />
+                    <path d="M12 16h.01" />
+                  </svg>
+                </span>
+                診断情報
+              </h2>
+              <p class="diagnostics-copy">
+                アプリが落ちたときのエラーコードや renderer 異常を、ここから確認できます。
+              </p>
+            </div>
+            <div class="diagnostics-actions">
+              <button id="diagnosticsRefreshButton" class="secondary-button compact" type="button">
+                最新を再読み込み
+              </button>
+              <button id="diagnosticsOpenButton" class="primary-button compact" type="button">
+                ログファイルを Finder で表示
+              </button>
+              <button id="crashDumpsOpenButton" class="secondary-button compact" type="button">
+                クラッシュダンプを Finder で表示
+              </button>
+            </div>
+          </div>
+
+          <div class="diagnostics-summary-card">
+            <p class="diagnostics-summary-label">最新ステータス</p>
+            <p id="diagnosticsSummary" class="diagnostics-summary-value">
+              まだエラーは記録されていません。
+            </p>
+            <p id="diagnosticsStatus" class="save-status diagnostics-status" role="status" aria-live="polite"></p>
+          </div>
+
+          <div class="field-card field-card-wide diagnostics-path-card">
+            <span>ログファイル</span>
+            <p id="diagnosticsLogPath" class="diagnostics-path">-</p>
+            <small class="field-hint">
+              最新 20 件を表示します。詳細が必要なときは Finder からログファイルを開いてください。
+            </small>
+          </div>
+
+          <div class="field-card field-card-wide diagnostics-path-card">
+            <span>クラッシュダンプ保存先（配布アプリ向け）</span>
+            <p id="crashDumpsPath" class="diagnostics-path">-</p>
+            <small class="field-hint">
+              アプリ本体がネイティブクラッシュした場合は、Electron Crashpad のダンプがここに残ります。
+            </small>
+          </div>
+
+          <div id="diagnosticList" class="diagnostic-list" aria-live="polite"></div>
+          <div class="diagnostics-summary-card">
+            <p class="diagnostics-summary-label">配布アプリのクラッシュダンプ</p>
+            <p class="diagnostics-copy">
+              ここには Crashpad が残した `.dmp` などの痕跡を表示します。
+            </p>
+          </div>
+          <div id="crashDumpList" class="diagnostic-list" aria-live="polite"></div>
         </section>
       </section>
     </main>

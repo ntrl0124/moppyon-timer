@@ -120,7 +120,7 @@ h2 {
 
 .tab-bar {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   padding: 6px;
 }
@@ -249,6 +249,137 @@ h2 {
 .settings-form {
   display: grid;
   gap: 16px;
+}
+
+.diagnostics-card {
+  display: grid;
+  gap: 16px;
+}
+
+.diagnostics-header {
+  align-items: flex-start;
+}
+
+.diagnostics-title-group {
+  gap: 6px;
+}
+
+.diagnostics-copy {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.diagnostics-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.diagnostics-summary-card {
+  padding: 16px 18px;
+  background: linear-gradient(160deg, rgba(212, 84, 139, 0.14), rgba(255, 255, 255, 0.82));
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+
+.diagnostics-summary-label {
+  margin-bottom: 6px;
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.diagnostics-summary-value {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.diagnostics-status {
+  margin-top: 8px;
+}
+
+.diagnostics-path-card {
+  gap: 10px;
+}
+
+.diagnostics-path {
+  font-family: "SF Mono", "Menlo", monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.diagnostic-list {
+  display: grid;
+  gap: 12px;
+}
+
+.diagnostic-entry,
+.diagnostic-empty {
+  padding: 16px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+
+.diagnostic-empty {
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.diagnostic-entry-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.diagnostic-code {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(212, 84, 139, 0.12);
+  color: var(--accent-strong);
+  font-family: "SF Mono", "Menlo", monospace;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.diagnostic-time {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+  line-height: 1.5;
+}
+
+.diagnostic-meta {
+  display: grid;
+  gap: 6px;
+}
+
+.diagnostic-copy {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.diagnostic-json {
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+  background: rgba(45, 40, 48, 0.04);
+  border-radius: 14px;
+  color: var(--text);
+  font-family: "SF Mono", "Menlo", monospace;
+  font-size: 11px;
+  line-height: 1.55;
 }
 
 .timing-grid {
@@ -424,5 +555,17 @@ button:disabled {
   .section-header {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .tab-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .diagnostic-entry-header {
+    flex-direction: column;
+  }
+
+  .diagnostic-time {
+    text-align: left;
   }
 }

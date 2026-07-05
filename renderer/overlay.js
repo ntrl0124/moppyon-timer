@@ -11,6 +11,30 @@ let activeAudio = null;
 let activeAudioStopTimeout = null;
 let isBreakFinished = false;
 
+function normalizeErrorDetail(value) {
+  if (value instanceof Error) {
+    return {
+      message: value.message,
+      name: value.name,
+      stack: value.stack
+    };
+  }
+
+  return value;
+}
+
+function reportRendererError(code, details = {}) {
+  if (!window.bunchoAPI || typeof window.bunchoAPI.reportRendererError !== "function") {
+    return;
+  }
+
+  window.bunchoAPI.reportRendererError({
+    code,
+    page: "overlay",
+    ...details
+  });
+}
+
 function formatSeconds(totalSeconds) {
   const safeSeconds = Math.max(0, totalSeconds);
   const minutes = Math.floor(safeSeconds / 60);
@@ -62,6 +86,10 @@ async function playAudio(soundUrl) {
     activeAudio.volume = 1;
     await activeAudio.play();
   } catch (error) {
+    reportRendererError("OVERLAY_AUDIO_PLAY_FAILED", {
+      error: normalizeErrorDetail(error),
+      soundUrl
+    });
     activeAudio = null;
   }
 }
@@ -111,6 +139,11 @@ async function playAudioSnippet(soundUrl, snippetDurationSeconds = 5) {
       }
     }, snippetDurationSeconds * 1000);
   } catch (error) {
+    reportRendererError("OVERLAY_AUDIO_SNIPPET_FAILED", {
+      error: normalizeErrorDetail(error),
+      soundUrl
+    });
+
     if (activeAudio === snippetAudio) {
       activeAudio = null;
     }
@@ -126,7 +159,11 @@ function startOverlay(payload) {
     bunchoVideo.src = payload.videoUrl;
     bunchoVideo.hidden = false;
     fallbackMessage.hidden = true;
-    bunchoVideo.play().catch(() => {
+    bunchoVideo.play().catch((error) => {
+      reportRendererError("OVERLAY_VIDEO_PLAY_FAILED", {
+        error: normalizeErrorDetail(error),
+        videoUrl: payload.videoUrl
+      });
       bunchoVideo.hidden = true;
       fallbackMessage.hidden = false;
     });
@@ -160,7 +197,13 @@ function showBreakFinishedState(payload) {
 }
 
 closeButton.addEventListener("click", async () => {
-  await window.bunchoAPI.closeOverlay();
+  try {
+    await window.bunchoAPI.closeOverlay();
+  } catch (error) {
+    reportRendererError("OVERLAY_CLOSE_REQUEST_FAILED", {
+      error: normalizeErrorDetail(error)
+    });
+  }
 });
 
 window.bunchoAPI.onBreakFinished((payload) => {
@@ -183,4 +226,20 @@ window.addEventListener("beforeunload", () => {
   if (activeAudioStopTimeout) {
     clearTimeout(activeAudioStopTimeout);
   }
+});
+
+window.addEventListener("error", (event) => {
+  reportRendererError("OVERLAY_RENDERER_UNCAUGHT_ERROR", {
+    colno: event.colno,
+    error: normalizeErrorDetail(event.error),
+    filename: event.filename,
+    lineno: event.lineno,
+    message: event.message
+  });
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  reportRendererError("OVERLAY_RENDERER_UNHANDLED_REJECTION", {
+    reason: normalizeErrorDetail(event.reason)
+  });
 });

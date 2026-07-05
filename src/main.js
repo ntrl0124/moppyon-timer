@@ -4,10 +4,12 @@ const { pathToFileURL } = require("node:url");
 const {
   app,
   BrowserWindow,
+  crashReporter,
   ipcMain,
   Menu,
   nativeImage,
   screen,
+  shell,
   Tray
 } = require("electron");
 
@@ -15,9 +17,32 @@ const {
   BREAK_MESSAGES,
   DEFAULT_SETTINGS
 } = require("./constants");
+const {
+  buildDiagnosticsSnapshot,
+  ensureCrashDumpDirectory,
+  ensureDiagnosticsFile,
+  recordDiagnostic
+} = require("./error-log");
 const { readSettings, writeSettings } = require("./settings-store");
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+
+function initializeCrashReporter() {
+  try {
+    ensureCrashDumpDirectory();
+    crashReporter.start({
+      compress: false,
+      globalExtra: {
+        appChannel: app.isPackaged ? "packaged" : "development"
+      },
+      uploadToServer: false
+    });
+  } catch (error) {
+    recordDiagnostic("CRASH_REPORTER_INIT_FAILED", { error });
+  }
+}
+
+initializeCrashReporter();
 
 let tray = null;
 let settingsWindow = null;
@@ -34,9 +59,132 @@ let isFinishingBreak = false;
 let isBreakFinished = false;
 let preferredSettingsContentHeight = null;
 let wasOpenedAtLogin = false;
+const windowRoles = new Map();
 
 const OVERLAY_SOUND_EXTENSIONS = new Set([".wav"]);
 const STOP_SOUND_EXTENSIONS = new Set([".wav", ".mp3", ".m4a", ".aac", ".ogg"]);
+
+function getWindowRoleFromWebContents(webContents) {
+  if (!webContents) {
+    return "unknown";
+  }
+
+  return windowRoles.get(webContents.id) || "unknown";
+}
+
+function sendToSettingsWindow(channel, payload) {
+  if (!settingsWindow || settingsWindow.isDestroyed()) {
+    return;
+  }
+
+  try {
+    settingsWindow.webContents.send(channel, payload);
+  } catch (error) {
+    return;
+  }
+}
+
+function sendToOverlayWindow(channel, payload) {
+  if (!overlayWindow || overlayWindow.isDestroyed()) {
+    return false;
+  }
+
+  try {
+    overlayWindow.webContents.send(channel, payload);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function broadcastDiagnostics() {
+  sendToSettingsWindow("diagnostics:updated", buildDiagnosticsSnapshot());
+}
+
+function recordDiagnosticEvent(code, details = {}) {
+  const entry = recordDiagnostic(code, details);
+  broadcastDiagnostics();
+  return entry;
+}
+
+function trackWindowRole(window, role) {
+  const webContentsId = window.webContents.id;
+
+  windowRoles.set(webContentsId, role);
+  window.on("closed", () => {
+    windowRoles.delete(webContentsId);
+  });
+}
+
+function registerWindowDiagnostics(window, role) {
+  trackWindowRole(window, role);
+
+  window.on("unresponsive", () => {
+    recordDiagnosticEvent("WINDOW_UNRESPONSIVE", { role });
+  });
+
+  window.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame) {
+      return;
+    }
+
+    recordDiagnosticEvent("WINDOW_DID_FAIL_LOAD", {
+      errorCode,
+      errorDescription,
+      role,
+      validatedURL
+    });
+  });
+
+  window.webContents.on("preload-error", (_event, preloadPath, error) => {
+    recordDiagnosticEvent("PRELOAD_SCRIPT_ERROR", {
+      error,
+      preloadPath,
+      role
+    });
+  });
+}
+
+function registerProcessDiagnostics() {
+  process.on("uncaughtExceptionMonitor", (error, origin) => {
+    recordDiagnosticEvent("MAIN_UNCAUGHT_EXCEPTION", {
+      error,
+      origin
+    });
+  });
+
+  process.on("unhandledRejection", (reason) => {
+    recordDiagnosticEvent("MAIN_UNHANDLED_REJECTION", { reason });
+  });
+
+  app.on("child-process-gone", (_event, details) => {
+    recordDiagnosticEvent("CHILD_PROCESS_GONE", details);
+  });
+
+  app.on("render-process-gone", (_event, webContents, details) => {
+    recordDiagnosticEvent("RENDER_PROCESS_GONE", {
+      ...details,
+      role: getWindowRoleFromWebContents(webContents)
+    });
+  });
+}
+
+function handleIpc(channel, handler) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    try {
+      return await handler(event, ...args);
+    } catch (error) {
+      recordDiagnosticEvent("IPC_HANDLER_ERROR", {
+        channel,
+        error,
+        role: getWindowRoleFromWebContents(event.sender)
+      });
+      throw error;
+    }
+  });
+}
+
+registerProcessDiagnostics();
 
 function getAppAssetPath(...segments) {
   const assetsRoot = app.isPackaged
@@ -86,6 +234,11 @@ function listAssetFiles(directoryName, allowedExtensions) {
       .filter((entry) => entry.isFile() && allowedExtensions.has(path.extname(entry.name).toLowerCase()))
       .map((entry) => path.join(assetDirectory, entry.name));
   } catch (error) {
+    recordDiagnosticEvent("ASSET_DIRECTORY_READ_FAILED", {
+      assetDirectory,
+      directoryName,
+      error
+    });
     return [];
   }
 }
@@ -112,6 +265,11 @@ function listVideoFiles() {
       .filter((entry) => entry.isFile() && allowedExtensions.has(path.extname(entry.name).toLowerCase()))
       .map((entry) => path.join(videosDirectory, entry.name));
   } catch (error) {
+    recordDiagnosticEvent("ASSET_DIRECTORY_READ_FAILED", {
+      assetDirectory: videosDirectory,
+      directoryName: "videos",
+      error
+    });
     return [];
   }
 }
@@ -165,14 +323,6 @@ function getStateSnapshot() {
     nextBreakInSeconds: Math.ceil(getRemainingMs() / 1000),
     statusLabel: getTimerStatusLabel()
   };
-}
-
-function sendToSettingsWindow(channel, payload) {
-  if (!settingsWindow || settingsWindow.isDestroyed()) {
-    return;
-  }
-
-  settingsWindow.webContents.send(channel, payload);
 }
 
 function broadcastState() {
@@ -288,7 +438,7 @@ function notifyOverlayBreakFinished() {
   }
 
   isBreakFinished = true;
-  overlayWindow.webContents.send("break:finished", buildBreakFinishedPayload());
+  sendToOverlayWindow("break:finished", buildBreakFinishedPayload());
   broadcastState();
   refreshTrayMenu();
 }
@@ -422,6 +572,7 @@ function showBreakNow() {
       preload: path.join(__dirname, "preload.js")
     }
   });
+  registerWindowDiagnostics(overlayWindow, "overlay");
 
   overlayWindow.setAlwaysOnTop(true, "screen-saver");
   overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -444,12 +595,17 @@ function showBreakNow() {
     broadcastState();
   });
 
-  overlayWindow.loadFile(path.join(__dirname, "..", "renderer", "overlay.html"));
+  overlayWindow.loadFile(path.join(__dirname, "..", "renderer", "overlay.html")).catch((error) => {
+    recordDiagnosticEvent("WINDOW_LOAD_REJECTED", {
+      error,
+      role: "overlay"
+    });
+  });
 
   overlayWindow.webContents.once("did-finish-load", () => {
     const payload = buildOverlayPayload();
     overlayLockedUntil = Date.now() + settings.closeDelaySeconds * 1000;
-    overlayWindow.webContents.send("break:payload", payload);
+    sendToOverlayWindow("break:payload", payload);
     broadcastState();
     refreshTrayMenu();
   });
@@ -516,13 +672,20 @@ function openSettingsWindow() {
       preload: path.join(__dirname, "preload.js")
     }
   });
+  registerWindowDiagnostics(settingsWindow, "settings");
 
   settingsWindow.on("closed", () => {
     settingsWindow = null;
   });
 
-  settingsWindow.loadFile(path.join(__dirname, "..", "renderer", "settings.html"));
+  settingsWindow.loadFile(path.join(__dirname, "..", "renderer", "settings.html")).catch((error) => {
+    recordDiagnosticEvent("WINDOW_LOAD_REJECTED", {
+      error,
+      role: "settings"
+    });
+  });
   settingsWindow.webContents.once("did-finish-load", () => {
+    broadcastDiagnostics();
     broadcastSettings();
     broadcastState();
   });
@@ -575,16 +738,17 @@ function startTimerFromSettings() {
 }
 
 function registerIpcHandlers() {
-  ipcMain.handle("settings:get-data", () => ({
+  handleIpc("settings:get-data", () => ({
     settings,
     state: getStateSnapshot()
   }));
 
-  ipcMain.handle("settings:save", (_event, nextSettings) => ({
+  handleIpc("settings:save", (_event, nextSettings) => ({
     settings: applySettings(nextSettings),
     state: getStateSnapshot()
   }));
-  ipcMain.handle("settings:resize-window", (_event, requestedHeight) => {
+
+  handleIpc("settings:resize-window", (_event, requestedHeight) => {
     if (!settingsWindow || settingsWindow.isDestroyed()) {
       return null;
     }
@@ -601,12 +765,35 @@ function registerIpcHandlers() {
     return normalizedHeight;
   });
 
-  ipcMain.handle("timer:pause", () => pauseTimer());
-  ipcMain.handle("timer:reset", () => resetTimer());
-  ipcMain.handle("timer:resume", () => resumeTimer());
-  ipcMain.handle("timer:skip", () => skipNextBreak());
-  ipcMain.handle("timer:show-now", () => showBreakNow());
-  ipcMain.handle("overlay:close-request", () => {
+  handleIpc("diagnostics:get-data", () => buildDiagnosticsSnapshot());
+  handleIpc("diagnostics:show-log-file", () => {
+    const diagnosticsFilePath = ensureDiagnosticsFile();
+
+    shell.showItemInFolder(diagnosticsFilePath);
+
+    return {
+      logFilePath: diagnosticsFilePath
+    };
+  });
+  handleIpc("diagnostics:open-crash-dumps", async () => {
+    const crashDumpDirectoryPath = ensureCrashDumpDirectory();
+    const openResult = await shell.openPath(crashDumpDirectoryPath);
+
+    if (openResult) {
+      throw new Error(openResult);
+    }
+
+    return {
+      crashDumpDirectoryPath
+    };
+  });
+
+  handleIpc("timer:pause", () => pauseTimer());
+  handleIpc("timer:reset", () => resetTimer());
+  handleIpc("timer:resume", () => resumeTimer());
+  handleIpc("timer:skip", () => skipNextBreak());
+  handleIpc("timer:show-now", () => showBreakNow());
+  handleIpc("overlay:close-request", () => {
     if (canCloseOverlay()) {
       finishBreak();
       return { closed: true };
@@ -616,6 +803,17 @@ function registerIpcHandlers() {
       closed: false,
       remainingLockSeconds: Math.ceil((overlayLockedUntil - Date.now()) / 1000)
     };
+  });
+
+  ipcMain.on("diagnostics:renderer-error", (event, payload = {}) => {
+    const code = typeof payload.code === "string" && payload.code
+      ? payload.code
+      : "RENDERER_ERROR";
+
+    recordDiagnosticEvent(code, {
+      ...payload,
+      role: getWindowRoleFromWebContents(event.sender)
+    });
   });
 }
 

@@ -3,6 +3,7 @@ const path = require("node:path");
 const { app } = require("electron");
 
 const { DEFAULT_SETTINGS } = require("./constants");
+const { recordDiagnostic } = require("./error-log");
 
 const DECIMAL_PRECISION = 1000;
 const MINIMUM_BREAK_INTERVAL_MINUTES = 0.1;
@@ -68,6 +69,10 @@ function readSettings() {
     const fileContents = fs.readFileSync(settingsPath, "utf8");
     return normalizeSettings(JSON.parse(fileContents));
   } catch (error) {
+    recordDiagnostic("SETTINGS_READ_FAILED", {
+      error,
+      settingsPath
+    });
     return DEFAULT_SETTINGS;
   }
 }
@@ -76,8 +81,17 @@ function writeSettings(nextSettings) {
   const settingsPath = getSettingsPath();
   const normalizedSettings = normalizeSettings(nextSettings);
 
-  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-  fs.writeFileSync(settingsPath, JSON.stringify(normalizedSettings, null, 2), "utf8");
+  try {
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    fs.writeFileSync(settingsPath, JSON.stringify(normalizedSettings, null, 2), "utf8");
+  } catch (error) {
+    recordDiagnostic("SETTINGS_WRITE_FAILED", {
+      error,
+      nextSettings,
+      settingsPath
+    });
+    throw error;
+  }
 
   return normalizedSettings;
 }

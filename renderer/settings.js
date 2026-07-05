@@ -18,12 +18,26 @@ const overlayDurationMinutesField = document.getElementById("overlayDurationMinu
 const soundEnabledField = document.getElementById("soundEnabled");
 const autoStartTimerField = document.getElementById("autoStartTimer");
 const launchAtLoginField = document.getElementById("launchAtLogin");
+const diagnosticsSummary = document.getElementById("diagnosticsSummary");
+const diagnosticsStatus = document.getElementById("diagnosticsStatus");
+const diagnosticsLogPath = document.getElementById("diagnosticsLogPath");
+const diagnosticsRefreshButton = document.getElementById("diagnosticsRefreshButton");
+const diagnosticsOpenButton = document.getElementById("diagnosticsOpenButton");
+const crashDumpsOpenButton = document.getElementById("crashDumpsOpenButton");
+const crashDumpsPath = document.getElementById("crashDumpsPath");
+const diagnosticList = document.getElementById("diagnosticList");
+const crashDumpList = document.getElementById("crashDumpList");
 
 let currentState = null;
 let currentSettings = null;
+let currentDiagnostics = null;
 let activeTab = "timer";
 let saveStatusTimeout = null;
 let hasSyncedWindowHeight = false;
+const diagnosticsDateTimeFormatter = new Intl.DateTimeFormat("ja-JP", {
+  dateStyle: "medium",
+  timeStyle: "medium"
+});
 
 const PLAY_ICON = `
   <svg viewBox="0 0 24 24" fill="currentColor">
@@ -49,6 +63,211 @@ const timingFieldConfigs = [
     label: "休憩（オーバーレイ表示）時間"
   }
 ];
+
+function normalizeErrorDetail(value) {
+  if (value instanceof Error) {
+    return {
+      message: value.message,
+      name: value.name,
+      stack: value.stack
+    };
+  }
+
+  return value;
+}
+
+function reportRendererError(code, details = {}) {
+  if (!window.bunchoAPI || typeof window.bunchoAPI.reportRendererError !== "function") {
+    return;
+  }
+
+  window.bunchoAPI.reportRendererError({
+    code,
+    page: "settings",
+    ...details
+  });
+}
+
+function setDiagnosticsStatus(message) {
+  diagnosticsStatus.textContent = message;
+}
+
+function clearDiagnosticsStatus() {
+  diagnosticsStatus.textContent = "";
+}
+
+function formatDiagnosticTimestamp(value) {
+  if (!value) {
+    return "-";
+  }
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+
+  return diagnosticsDateTimeFormatter.format(date);
+}
+
+function getDiagnosticSummary(entry) {
+  const details = entry.details || {};
+
+  if (typeof details.message === "string" && details.message) {
+    return details.message;
+  }
+
+  if (typeof details.errorDescription === "string" && details.errorDescription) {
+    return details.errorDescription;
+  }
+
+  if (typeof details.reason === "string" && details.reason) {
+    return details.reason;
+  }
+
+  if (details.error && typeof details.error.message === "string") {
+    return details.error.message;
+  }
+
+  if (typeof details.role === "string" && details.role !== "unknown") {
+    return `${details.role} window で問題が発生しました。`;
+  }
+
+  return "詳細は下の JSON とログファイルを確認してください。";
+}
+
+function createDiagnosticEmptyState() {
+  const emptyState = document.createElement("p");
+  emptyState.className = "diagnostic-empty";
+  emptyState.textContent =
+    "まだエラーは記録されていません。アプリが落ちた後にこの画面を開くと、直近のエラーコードを確認できます。";
+  return emptyState;
+}
+
+function createCrashDumpEmptyState() {
+  const emptyState = document.createElement("p");
+  emptyState.className = "diagnostic-empty";
+  emptyState.textContent =
+    "まだクラッシュダンプは見つかっていません。配布アプリで強制終了やネイティブクラッシュが起きると、ここに痕跡が出ることがあります。";
+  return emptyState;
+}
+
+function createDiagnosticEntry(entry) {
+  const article = document.createElement("article");
+  article.className = "diagnostic-entry";
+
+  const header = document.createElement("div");
+  header.className = "diagnostic-entry-header";
+
+  const meta = document.createElement("div");
+  meta.className = "diagnostic-meta";
+
+  const code = document.createElement("span");
+  code.className = "diagnostic-code";
+  code.textContent = entry.code || "UNKNOWN_DIAGNOSTIC";
+
+  const copy = document.createElement("p");
+  copy.className = "diagnostic-copy";
+  copy.textContent = getDiagnosticSummary(entry);
+
+  meta.append(code, copy);
+
+  const time = document.createElement("p");
+  time.className = "diagnostic-time";
+  time.textContent = formatDiagnosticTimestamp(entry.occurredAt);
+
+  header.append(meta, time);
+
+  const jsonBlock = document.createElement("pre");
+  jsonBlock.className = "diagnostic-json";
+  jsonBlock.textContent = JSON.stringify(entry.details || {}, null, 2);
+
+  article.append(header, jsonBlock);
+  return article;
+}
+
+function createCrashDumpEntry(entry) {
+  const article = document.createElement("article");
+  article.className = "diagnostic-entry";
+
+  const header = document.createElement("div");
+  header.className = "diagnostic-entry-header";
+
+  const meta = document.createElement("div");
+  meta.className = "diagnostic-meta";
+
+  const code = document.createElement("span");
+  code.className = "diagnostic-code";
+  code.textContent = "CRASH_DUMP";
+
+  const copy = document.createElement("p");
+  copy.className = "diagnostic-copy";
+  copy.textContent =
+    `${entry.relativePath || entry.path} (${Number(entry.sizeBytes || 0).toLocaleString("ja-JP")} bytes)`;
+
+  meta.append(code, copy);
+
+  const time = document.createElement("p");
+  time.className = "diagnostic-time";
+  time.textContent = formatDiagnosticTimestamp(entry.modifiedAt);
+
+  header.append(meta, time);
+
+  const pathBlock = document.createElement("pre");
+  pathBlock.className = "diagnostic-json";
+  pathBlock.textContent = JSON.stringify({
+    path: entry.path,
+    relativePath: entry.relativePath,
+    sizeBytes: entry.sizeBytes
+  }, null, 2);
+
+  article.append(header, pathBlock);
+  return article;
+}
+
+function renderDiagnostics(snapshot) {
+  currentDiagnostics = snapshot;
+  diagnosticsLogPath.textContent = snapshot.logFilePath || "-";
+  crashDumpsPath.textContent = snapshot.crashDumpDirectoryPath || "-";
+
+  if (!snapshot.entries.length) {
+    diagnosticsSummary.textContent = "まだエラーは記録されていません。";
+    diagnosticList.replaceChildren(createDiagnosticEmptyState());
+  } else {
+    const latestEntry = snapshot.entries[0];
+    diagnosticsSummary.textContent =
+      `最新: ${latestEntry.code} (${formatDiagnosticTimestamp(latestEntry.occurredAt)})`;
+
+    const fragment = document.createDocumentFragment();
+    snapshot.entries.forEach((entry) => {
+      fragment.append(createDiagnosticEntry(entry));
+    });
+    diagnosticList.replaceChildren(fragment);
+  }
+
+  if (!snapshot.crashDumps || !snapshot.crashDumps.length) {
+    crashDumpList.replaceChildren(createCrashDumpEmptyState());
+    return;
+  }
+
+  const crashDumpFragment = document.createDocumentFragment();
+  snapshot.crashDumps.forEach((entry) => {
+    crashDumpFragment.append(createCrashDumpEntry(entry));
+  });
+  crashDumpList.replaceChildren(crashDumpFragment);
+}
+
+async function refreshDiagnostics() {
+  try {
+    renderDiagnostics(await window.bunchoAPI.getDiagnosticsData());
+    clearDiagnosticsStatus();
+  } catch (error) {
+    setDiagnosticsStatus("診断情報を読み込めませんでした。");
+    reportRendererError("SETTINGS_DIAGNOSTICS_LOAD_FAILED", {
+      error: normalizeErrorDetail(error)
+    });
+  }
+}
 
 function setActiveTab(nextTab) {
   activeTab = nextTab;
@@ -230,6 +449,18 @@ function applyState(state) {
   pauseResumeButton.disabled = false;
 }
 
+async function runTimerAction(action, errorCode) {
+  try {
+    applyState(await action());
+    clearDiagnosticsStatus();
+  } catch (error) {
+    setDiagnosticsStatus("操作に失敗しました。診断情報を記録しました。");
+    reportRendererError(errorCode, {
+      error: normalizeErrorDetail(error)
+    });
+  }
+}
+
 function readForm() {
   return {
     autoStartTimer: autoStartTimerField.checked,
@@ -245,31 +476,70 @@ saveButton.addEventListener("click", async () => {
     return;
   }
 
-  const result = await window.bunchoAPI.saveSettings(readForm());
-  applySettings(result.settings);
-  applyState(result.state);
-  showSaveStatus("保存しました");
+  try {
+    const result = await window.bunchoAPI.saveSettings(readForm());
+    applySettings(result.settings);
+    applyState(result.state);
+    showSaveStatus("保存しました");
+    clearDiagnosticsStatus();
+  } catch (error) {
+    showSaveStatus("保存に失敗しました。診断タブを確認してください。");
+    setDiagnosticsStatus("保存エラーを記録しました。");
+    reportRendererError("SETTINGS_SAVE_ACTION_FAILED", {
+      error: normalizeErrorDetail(error)
+    });
+  }
 });
 
 pauseResumeButton.addEventListener("click", async () => {
-  if (!currentState || currentState.isPaused) {
-    applyState(await window.bunchoAPI.resumeTimer());
-    return;
-  }
-
-  applyState(await window.bunchoAPI.pauseTimer());
+  await runTimerAction(
+    () => (!currentState || currentState.isPaused
+      ? window.bunchoAPI.resumeTimer()
+      : window.bunchoAPI.pauseTimer()),
+    "SETTINGS_TIMER_TOGGLE_FAILED"
+  );
 });
 
 resetButton.addEventListener("click", async () => {
-  applyState(await window.bunchoAPI.resetTimer());
+  await runTimerAction(() => window.bunchoAPI.resetTimer(), "SETTINGS_TIMER_RESET_FAILED");
 });
 
 skipButton.addEventListener("click", async () => {
-  applyState(await window.bunchoAPI.skipNextBreak());
+  await runTimerAction(() => window.bunchoAPI.skipNextBreak(), "SETTINGS_TIMER_SKIP_FAILED");
 });
 
 showNowButton.addEventListener("click", async () => {
-  applyState(await window.bunchoAPI.showBreakNow());
+  await runTimerAction(() => window.bunchoAPI.showBreakNow(), "SETTINGS_SHOW_BREAK_FAILED");
+});
+
+diagnosticsRefreshButton.addEventListener("click", async () => {
+  await refreshDiagnostics();
+});
+
+diagnosticsOpenButton.addEventListener("click", async () => {
+  try {
+    const result = await window.bunchoAPI.openDiagnosticsLog();
+    diagnosticsLogPath.textContent = result.logFilePath || diagnosticsLogPath.textContent;
+    setDiagnosticsStatus("Finder でログファイルを表示しました。");
+  } catch (error) {
+    setDiagnosticsStatus("ログファイルを開けませんでした。");
+    reportRendererError("SETTINGS_DIAGNOSTICS_OPEN_FAILED", {
+      error: normalizeErrorDetail(error)
+    });
+  }
+});
+
+crashDumpsOpenButton.addEventListener("click", async () => {
+  try {
+    const result = await window.bunchoAPI.openCrashDumpsFolder();
+    crashDumpsPath.textContent = result.crashDumpDirectoryPath || crashDumpsPath.textContent;
+    setDiagnosticsStatus("クラッシュダンプ保存先を Finder で表示しました。");
+  } catch (error) {
+    setDiagnosticsStatus("クラッシュダンプ保存先を開けませんでした。");
+    reportRendererError("SETTINGS_CRASH_DUMPS_OPEN_FAILED", {
+      error: normalizeErrorDetail(error)
+    });
+  }
 });
 
 settingsForm.addEventListener("input", (event) => {
@@ -315,14 +585,45 @@ window.bunchoAPI.onSettingsUpdated((settings) => {
   applySettings(settings);
 });
 
+window.bunchoAPI.onDiagnosticsUpdated((snapshot) => {
+  renderDiagnostics(snapshot);
+});
+
 window.addEventListener("DOMContentLoaded", async () => {
   setActiveTab(activeTab);
-  const data = await window.bunchoAPI.getSettingsData();
-  applySettings(data.settings);
-  applyState(data.state);
+  try {
+    const [data, diagnostics] = await Promise.all([
+      window.bunchoAPI.getSettingsData(),
+      window.bunchoAPI.getDiagnosticsData()
+    ]);
+    applySettings(data.settings);
+    applyState(data.state);
+    renderDiagnostics(diagnostics);
+  } catch (error) {
+    setDiagnosticsStatus("初期化に失敗しました。診断情報を確認してください。");
+    reportRendererError("SETTINGS_BOOTSTRAP_FAILED", {
+      error: normalizeErrorDetail(error)
+    });
+  }
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       syncWindowHeightToTimerLayout();
     });
+  });
+});
+
+window.addEventListener("error", (event) => {
+  reportRendererError("SETTINGS_RENDERER_UNCAUGHT_ERROR", {
+    colno: event.colno,
+    error: normalizeErrorDetail(event.error),
+    filename: event.filename,
+    lineno: event.lineno,
+    message: event.message
+  });
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  reportRendererError("SETTINGS_RENDERER_UNHANDLED_REJECTION", {
+    reason: normalizeErrorDetail(event.reason)
   });
 });
