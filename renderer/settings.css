@@ -125,6 +125,10 @@ h2 {
   padding: 6px;
 }
 
+.tab-bar.is-two-tabs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .status-card,
 .settings-card {
   padding: 20px;

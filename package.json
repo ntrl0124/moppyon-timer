@@ -1,18 +1,21 @@
 {
   "name": "moppyon-timer",
-  "version": "0.1.0",
-  "description": "Buncho-themed break timer for macOS built with Electron.",
+  "version": "1.1.0",
+  "description": "Buncho-themed break timer for macOS and Windows built with Electron.",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "dev": "electron .",
     "check": "node --check src/main.js && node --check src/preload.js && node --check src/constants.js && node --check src/settings-store.js && node --check renderer/settings.js && node --check renderer/overlay.js",
     "pack:mac": "electron-builder --dir --mac --universal",
-    "dist:mac": "electron-builder --mac --universal"
+    "dist:mac": "electron-builder --mac --universal",
+    "pack:win": "electron-builder --dir --win --x64",
+    "dist:win": "electron-builder --win --x64"
   },
   "keywords": [
     "electron",
     "macos",
+    "windows",
     "break-timer",
     "buncho"
   ],
@@ -44,6 +47,9 @@
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
       "gatekeeperAssess": false,
       "hardenedRuntime": true,
+      "notarize": {
+        "teamId": "3K5YASQLAZ"
+      },
       "target": [
         {
           "target": "dmg",
@@ -60,6 +66,7 @@
       ]
     },
     "dmg": {
+      "sign": true,
       "contents": [
         {
           "type": "file",
@@ -77,10 +84,36 @@
         "width": 540,
         "height": 380
       }
+    },
+    "win": {
+      "artifactName": "${name}-${version}-win-${arch}.${ext}",
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "もっぴょんタイマー"
     }
   },
   "devDependencies": {
-    "electron": "^31.0.2",
+    "electron": "^31.7.7",
     "electron-builder": "24.13.3"
   }
 }

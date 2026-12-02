@@ -13,6 +13,10 @@ const MAX_SERIALIZE_ARRAY_ITEMS = 20;
 const MAX_STRING_LENGTH = 4000;
 const MAX_CRASH_DUMP_SCAN_DEPTH = 3;
 
+// 診断（エラーログ・クラッシュダンプ・設定画面の「診断」タブ）は開発時のみ有効。
+// 配布用ビルド（app.isPackaged）では記録も表示もしない。
+const IS_DIAGNOSTICS_ENABLED = !app.isPackaged;
+
 function getDiagnosticsFilePath() {
   try {
     return path.join(app.getPath("userData"), DIAGNOSTIC_DIRECTORY_NAME, DIAGNOSTIC_FILE_NAME);
@@ -140,6 +144,10 @@ function writeDiagnostics(entries) {
 }
 
 function recordDiagnostic(code, details = {}) {
+  if (!IS_DIAGNOSTICS_ENABLED) {
+    return null;
+  }
+
   try {
     const nextEntry = {
       appVersion: app?.getVersion?.() ?? "unknown",
@@ -220,6 +228,7 @@ function listCrashDumps(limit = MAX_CRASH_DUMP_ENTRIES) {
 }
 
 module.exports = {
+  IS_DIAGNOSTICS_ENABLED,
   buildDiagnosticsSnapshot,
   ensureCrashDumpDirectory,
   ensureDiagnosticsFile,

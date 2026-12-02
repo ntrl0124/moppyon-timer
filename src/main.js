@@ -18,6 +18,7 @@ const {
   DEFAULT_SETTINGS
 } = require("./constants");
 const {
+  IS_DIAGNOSTICS_ENABLED,
   buildDiagnosticsSnapshot,
   ensureCrashDumpDirectory,
   ensureDiagnosticsFile,
@@ -27,7 +28,27 @@ const { readSettings, writeSettings } = require("./settings-store");
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
+const IS_MAC = process.platform === "darwin";
+const IS_WINDOWS = process.platform === "win32";
+// Windows のログイン時起動で付ける引数。これがあれば設定画面を開かずに常駐だけする。
+const LOGIN_LAUNCH_ARG = "--opened-at-login";
+
+if (IS_WINDOWS) {
+  app.setAppUserModelId("jp.torica.moppyon-timer");
+}
+
+// 二重起動するとトレイアイコンとタイマーが増えるので、1つに限定する。
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+
+if (!hasSingleInstanceLock) {
+  app.quit();
+}
+
 function initializeCrashReporter() {
+  if (!IS_DIAGNOSTICS_ENABLED) {
+    return;
+  }
+
   try {
     ensureCrashDumpDirectory();
     crashReporter.start({
@@ -98,10 +119,18 @@ function sendToOverlayWindow(channel, payload) {
 }
 
 function broadcastDiagnostics() {
+  if (!IS_DIAGNOSTICS_ENABLED) {
+    return;
+  }
+
   sendToSettingsWindow("diagnostics:updated", buildDiagnosticsSnapshot());
 }
 
 function recordDiagnosticEvent(code, details = {}) {
+  if (!IS_DIAGNOSTICS_ENABLED) {
+    return null;
+  }
+
   const entry = recordDiagnostic(code, details);
   broadcastDiagnostics();
   return entry;
@@ -184,7 +213,9 @@ function handleIpc(channel, handler) {
   });
 }
 
-registerProcessDiagnostics();
+if (IS_DIAGNOSTICS_ENABLED) {
+  registerProcessDiagnostics();
+}
 
 function getAppAssetPath(...segments) {
   const assetsRoot = app.isPackaged
@@ -409,13 +440,31 @@ function refreshTrayMenu() {
 }
 
 function syncLaunchAtLoginSetting() {
-  if (process.platform !== "darwin" || !app.isPackaged) {
+  if (!app.isPackaged) {
     return;
   }
 
-  app.setLoginItemSettings({
-    openAtLogin: settings.launchAtLogin
-  });
+  if (IS_MAC) {
+    app.setLoginItemSettings({
+      openAtLogin: settings.launchAtLogin
+    });
+    return;
+  }
+
+  if (IS_WINDOWS) {
+    app.setLoginItemSettings({
+      openAtLogin: settings.launchAtLogin,
+      args: [LOGIN_LAUNCH_ARG]
+    });
+  }
+}
+
+function detectOpenedAtLogin() {
+  if (IS_MAC) {
+    return app.getLoginItemSettings().wasOpenedAtLogin;
+  }
+
+  return process.argv.includes(LOGIN_LAUNCH_ARG);
 }
 
 function clearTimerTimeout() {
@@ -633,7 +682,10 @@ function skipNextBreak() {
 }
 
 function createTray() {
-  const trayIconPath = getAppAssetPath("tray", "bunchoTemplate.png");
+  // macOS はメニューバー用のモノクロテンプレート画像、Windows はタスクバーで見えるカラー画像を使う。
+  const trayIconPath = IS_MAC
+    ? getAppAssetPath("tray", "bunchoTemplate.png")
+    : getAppAssetPath("tray", "buncho-win.png");
   const fallbackTrayImage = nativeImage.createFromDataURL(
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAEAQH/AsVY5QAAAABJRU5ErkJggg=="
   );
@@ -737,8 +789,34 @@ function startTimerFromSettings() {
   }
 }
 
+function registerDiagnosticsIpcHandlers() {
+  handleIpc("diagnostics:get-data", () => buildDiagnosticsSnapshot());
+  handleIpc("diagnostics:show-log-file", () => {
+    const diagnosticsFilePath = ensureDiagnosticsFile();
+
+    shell.showItemInFolder(diagnosticsFilePath);
+
+    return {
+      logFilePath: diagnosticsFilePath
+    };
+  });
+  handleIpc("diagnostics:open-crash-dumps", async () => {
+    const crashDumpDirectoryPath = ensureCrashDumpDirectory();
+    const openResult = await shell.openPath(crashDumpDirectoryPath);
+
+    if (openResult) {
+      throw new Error(openResult);
+    }
+
+    return {
+      crashDumpDirectoryPath
+    };
+  });
+}
+
 function registerIpcHandlers() {
   handleIpc("settings:get-data", () => ({
+    diagnosticsEnabled: IS_DIAGNOSTICS_ENABLED,
     settings,
     state: getStateSnapshot()
   }));
@@ -765,28 +843,9 @@ function registerIpcHandlers() {
     return normalizedHeight;
   });
 
-  handleIpc("diagnostics:get-data", () => buildDiagnosticsSnapshot());
-  handleIpc("diagnostics:show-log-file", () => {
-    const diagnosticsFilePath = ensureDiagnosticsFile();
-
-    shell.showItemInFolder(diagnosticsFilePath);
-
-    return {
-      logFilePath: diagnosticsFilePath
-    };
-  });
-  handleIpc("diagnostics:open-crash-dumps", async () => {
-    const crashDumpDirectoryPath = ensureCrashDumpDirectory();
-    const openResult = await shell.openPath(crashDumpDirectoryPath);
-
-    if (openResult) {
-      throw new Error(openResult);
-    }
-
-    return {
-      crashDumpDirectoryPath
-    };
-  });
+  if (IS_DIAGNOSTICS_ENABLED) {
+    registerDiagnosticsIpcHandlers();
+  }
 
   handleIpc("timer:pause", () => pauseTimer());
   handleIpc("timer:reset", () => resetTimer());
@@ -818,8 +877,12 @@ function registerIpcHandlers() {
 }
 
 app.whenReady().then(() => {
+  if (!hasSingleInstanceLock) {
+    return;
+  }
+
   settings = readSettings();
-  wasOpenedAtLogin = process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin;
+  wasOpenedAtLogin = detectOpenedAtLogin();
   syncLaunchAtLoginSetting();
   registerIpcHandlers();
   createTray();
@@ -838,9 +901,27 @@ app.whenReady().then(() => {
   app.on("activate", () => {
     openSettingsWindow();
   });
+
+  // 起動済みの状態でもう一度起動されたら、設定画面を前面に出す。
+  app.on("second-instance", () => {
+    openSettingsWindow();
+  });
+});
+
+// メニューバー常駐アプリなので、ウィンドウが全て閉じてもアプリは終了させない。
+// このリスナーが無いと Electron 既定の挙動でアプリが自動終了する（macOS でも同様）。
+app.on("window-all-closed", () => {
+  recordDiagnosticEvent("WINDOW_ALL_CLOSED", {
+    note: "keeping app alive as a tray app"
+  });
 });
 
 app.on("before-quit", () => {
+  recordDiagnosticEvent("APP_BEFORE_QUIT", {
+    hasOverlayWindow: Boolean(overlayWindow && !overlayWindow.isDestroyed()),
+    hasSettingsWindow: Boolean(settingsWindow && !settingsWindow.isDestroyed())
+  });
+
   clearTimerTimeout();
   clearBreakEndTimeout();
 

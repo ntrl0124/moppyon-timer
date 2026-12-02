@@ -269,6 +269,26 @@ async function refreshDiagnostics() {
   }
 }
 
+// 配布用ビルドでは診断を無効にしているので、「診断」タブごと取り除く。
+function removeDiagnosticsTab() {
+  [tabButtons, tabPanels].forEach((elements) => {
+    const index = elements.findIndex(
+      (element) => (element.dataset.tabButton || element.dataset.tabPanel) === "diagnostics"
+    );
+
+    if (index !== -1) {
+      elements[index].remove();
+      elements.splice(index, 1);
+    }
+  });
+
+  document.querySelector(".tab-bar")?.classList.add("is-two-tabs");
+
+  if (activeTab === "diagnostics") {
+    setActiveTab("timer");
+  }
+}
+
 function setActiveTab(nextTab) {
   activeTab = nextTab;
 
@@ -558,7 +578,7 @@ settingsForm.addEventListener("change", (event) => {
   clearSaveStatus();
 });
 
-tabButtons.forEach((button, index) => {
+tabButtons.forEach((button) => {
   button.addEventListener("click", () => {
     setActiveTab(button.dataset.tabButton);
   });
@@ -569,6 +589,7 @@ tabButtons.forEach((button, index) => {
     }
 
     event.preventDefault();
+    const index = tabButtons.indexOf(button);
     const offset = event.key === "ArrowRight" ? 1 : -1;
     const nextIndex = (index + offset + tabButtons.length) % tabButtons.length;
     const nextButton = tabButtons[nextIndex];
@@ -592,13 +613,15 @@ window.bunchoAPI.onDiagnosticsUpdated((snapshot) => {
 window.addEventListener("DOMContentLoaded", async () => {
   setActiveTab(activeTab);
   try {
-    const [data, diagnostics] = await Promise.all([
-      window.bunchoAPI.getSettingsData(),
-      window.bunchoAPI.getDiagnosticsData()
-    ]);
+    const data = await window.bunchoAPI.getSettingsData();
     applySettings(data.settings);
     applyState(data.state);
-    renderDiagnostics(diagnostics);
+
+    if (data.diagnosticsEnabled) {
+      renderDiagnostics(await window.bunchoAPI.getDiagnosticsData());
+    } else {
+      removeDiagnosticsTab();
+    }
   } catch (error) {
     setDiagnosticsStatus("初期化に失敗しました。診断情報を確認してください。");
     reportRendererError("SETTINGS_BOOTSTRAP_FAILED", {
